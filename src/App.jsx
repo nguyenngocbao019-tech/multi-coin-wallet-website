@@ -7,25 +7,57 @@ const NETWORKS = {
     symbol: "ETH",
     chainId: "0x1",
     rpc: import.meta.env.VITE_ETH_RPC_URL || "https://eth.llamarpc.com",
-    explorer: "https://etherscan.io/address/",
+    usdtContract: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
   },
   SDA: {
     name: "Sidra Chain",
     symbol: "SDA",
     chainId: "0x178b3",
     rpc: import.meta.env.VITE_SIDRA_RPC_URL || "https://node.sidrachain.com",
-    explorer: "https://ledger.sidrachain.com/address/",
+    usdtContract: "",
   },
 };
+
+const ERC20_ABI = [
+  "function balanceOf(address owner) view returns (uint256)",
+  "function decimals() view returns (uint8)",
+];
 
 export default function App() {
   const [coin, setCoin] = useState("ETH");
   const [address, setAddress] = useState("");
   const [balance, setBalance] = useState("--");
+  const [usdtBalance, setUsdtBalance] = useState("--");
   const [status, setStatus] = useState("Chưa kết nối ví");
+
+  const [toAddr, setToAddr] = useState("");
+  const [sendAmount, setSendAmount] = useState("");
+  const [txHash, setTxHash] = useState("");
+
   const [btcAddress, setBtcAddress] = useState("");
   const [btcBalance, setBtcBalance] = useState("--");
-  const [usdtAddress, setUsdtAddress] = useState("");
+
+  async function refreshBalances(provider, acc, selectedCoin) {
+    const net = NETWORKS[selectedCoin];
+    const balWei = await provider.getBalance(acc);
+    setBalance(Number(ethers.formatEther(balWei)).toFixed(4));
+
+    if (net.usdtContract) {
+      try {
+        const contract = new ethers.Contract(net.usdtContract, ERC20_ABI, provider);
+        const [rawBal, dec] = await Promise.all([
+          contract.balanceOf(acc),
+          contract.decimals(),
+        ]);
+        const formatted = Number(ethers.formatUnits(rawBal, dec)).toFixed(2);
+        setUsdtBalance(`${formatted} USDT`);
+      } catch {
+        setUsdtBalance("Lỗi đọc USDT");
+      }
+    } else {
+      setUsdtBalance("Chưa cấu hình contract");
+    }
+  }
 
   async function connectEvmWallet() {
     try {
@@ -60,11 +92,43 @@ export default function App() {
         }
       }
 
-      const balWei = await provider.getBalance(acc);
-      setBalance(Number(ethers.formatEther(balWei)).toFixed(4));
+      const activeProvider = new ethers.BrowserProvider(window.ethereum);
+      await refreshBalances(activeProvider, acc, coin);
       setStatus(`Đã kết nối (${net.symbol})`);
     } catch (err) {
       setStatus(err.message || "Lỗi kết nối ví");
+    }
+  }
+
+  async function sendNativeCoin() {
+    try {
+      if (!window.ethereum || !address) {
+        setStatus("Cần kết nối ví trước khi gửi");
+        return;
+      }
+      if (!ethers.isAddress(toAddr.trim())) {
+        setStatus("Địa chỉ người nhận không hợp lệ");
+        return;
+      }
+      if (!sendAmount || Number(sendAmount) <= 0) {
+        setStatus("Số lượng gửi phải lớn hơn 0");
+        return;
+      }
+
+      setStatus("Đang chờ xác nhận giao dịch trên ví...");
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      const signer = await provider.getSigner();
+      const tx = await signer.sendTransaction({
+        to: toAddr.trim(),
+        value: ethers.parseEther(sendAmount.trim()),
+      });
+      setTxHash(tx.hash);
+      setStatus("Đã gửi giao dịch, đang chờ xác nhận...");
+      await tx.wait();
+      setStatus(`Giao dịch ${NETWORKS[coin].symbol} thành công`);
+      await refreshBalances(provider, address, coin);
+    } catch (err) {
+      setStatus(err.shortMessage || err.message || "Lỗi gửi giao dịch");
     }
   }
 
@@ -105,20 +169,42 @@ export default function App() {
 
         <div className="row" style={{ marginTop: 12 }}>
           <button onClick={connectEvmWallet}>Kết nối ví</button>
-          <span className="badge">Số dư {NETWORKS[coin].symbol}: {balance}</span>
+          <span className="badge">{NETWORKS[coin].symbol}: {balance}</span>
+          <span className="badge">USDT: {usdtBalance}</span>
         </div>
 
         <p className="mono" style={{ marginTop: 10 }}>
           Địa chỉ ví: {address || "Chưa có"}
         </p>
+      </div>
 
-        <label style={{ display: "block", marginTop: 12 }}>Địa chỉ nhận USDT (ERC-20 / EVM)</label>
+      <div className="card">
+        <h3>Gửi {NETWORKS[coin].symbol}</h3>
+        <label style={{ display: "block", marginTop: 8 }}>Địa chỉ người nhận</label>
         <input
           type="text"
-          placeholder="Dán địa chỉ 0x... để lưu/kiểm tra USDT"
-          value={usdtAddress || address}
-          onChange={(e) => setUsdtAddress(e.target.value)}
+          placeholder="0x..."
+          value={toAddr}
+          onChange={(e) => setToAddr(e.target.value)}
         />
+
+        <label style={{ display: "block", marginTop: 10 }}>Số lượng ({NETWORKS[coin].symbol})</label>
+        <input
+          type="text"
+          placeholder="0.01"
+          value={sendAmount}
+          onChange={(e) => setSendAmount(e.target.value)}
+        />
+
+        <div className="row" style={{ marginTop: 12 }}>
+          <button onClick={sendNativeCoin}>Gửi {NETWORKS[coin].symbol}</button>
+        </div>
+
+        {txHash && (
+          <p className="mono" style={{ marginTop: 10 }}>
+            Tx Hash: {txHash}
+          </p>
+        )}
       </div>
 
       <div className="card">
